@@ -7,7 +7,7 @@ export const metadata = { title: "Edit entry" };
 
 export default async function EditJob({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireUser();
-  const job = getJob((await params).id);
+  const job = await getJob((await params).id);
   if (!job || job.user_id !== user.id) notFound();
   return (
     <>

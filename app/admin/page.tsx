@@ -9,8 +9,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   await requireAdmin();
   const { status: asked } = await searchParams;
   const status: Status = asked === "approved" || asked === "rejected" ? asked : "pending";
-  const counts = statusCounts();
-  const jobs = jobsByStatus(status);
+  const [counts, jobs] = await Promise.all([statusCounts(), jobsByStatus(status)]);
 
   return (
     <>

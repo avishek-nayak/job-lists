@@ -7,7 +7,7 @@ import { getJob } from "@/lib/jobs";
 type Props = { params: Promise<{ id: string }> };
 
 async function publicJob(params: Props["params"]) {
-  const job = getJob((await params).id);
+  const job = await getJob((await params).id);
   return job?.status === "approved" ? job : notFound();
 }
 

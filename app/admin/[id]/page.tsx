@@ -9,7 +9,7 @@ export const metadata = { title: "Review entry" };
 
 export default async function ReviewJob({ params }: { params: Promise<{ id: string }> }) {
   await requireAdmin();
-  const job = getJob((await params).id) ?? notFound();
+  const job = (await getJob((await params).id)) ?? notFound();
   return (
     <>
       <p className="back"><Link href="/admin">All entries to review</Link></p>

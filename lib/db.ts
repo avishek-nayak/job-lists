@@ -1,61 +1,23 @@
-import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
-import path from "node:path";
+import { Pool } from "pg";
+import { attachDatabasePool } from "@vercel/functions";
 
-const holder = globalThis as unknown as { jobListsDb?: DatabaseSync };
+const holder = globalThis as unknown as { jobListsPool?: Pool };
 
-/** Opened on first use, so building the app never touches the database. */
-export function db(): DatabaseSync {
-  if (holder.jobListsDb) return holder.jobListsDb;
+/** Opened on first use, so compiling the app never needs a database. */
+export function pool(): Pool {
+  if (!holder.jobListsPool) {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) throw new Error("DATABASE_URL is not set. See README.md.");
+    holder.jobListsPool = new Pool({ connectionString, max: 5 });
+    attachDatabasePool(holder.jobListsPool); // closes idle connections before Vercel suspends the function
+  }
+  return holder.jobListsPool;
+}
 
-  const file = process.env.DATABASE_PATH ?? path.join(process.cwd(), "data", "jobs.db");
-  mkdirSync(path.dirname(file), { recursive: true });
+export type Value = string | number | boolean | Date;
 
-  const conn = new DatabaseSync(file);
-  conn.exec(`
-    PRAGMA busy_timeout = 5000;
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY,
-      email TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      password TEXT NOT NULL,
-      is_admin INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE IF NOT EXISTS sessions (
-      token_hash TEXT PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      expires_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS jobs (
-      id INTEGER PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      title TEXT NOT NULL,
-      summary TEXT NOT NULL,
-      description TEXT NOT NULL,
-      collar TEXT NOT NULL,
-      type TEXT NOT NULL,
-      workplace TEXT NOT NULL,
-      degree INTEGER NOT NULL,
-      certifications TEXT NOT NULL,          -- empty = none needed
-      pay_min INTEGER NOT NULL,              -- rupees per month
-      pay_max INTEGER NOT NULL,
-      locations TEXT NOT NULL,               -- "Surat, Mumbai"
-      steps TEXT NOT NULL,                   -- JSON array of strings
-      starter INTEGER NOT NULL DEFAULT 0,    -- came from the seed script, not a person
-      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
-      admin_comment TEXT NOT NULL DEFAULT '',
-      version INTEGER NOT NULL DEFAULT 1,    -- bumped on every edit, so admins approve what they read
-      updated_at INTEGER NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, updated_at);
-    CREATE INDEX IF NOT EXISTS jobs_user ON jobs(user_id);
-  `);
-  holder.jobListsDb = conn;
-  return conn;
+/** Returns the rows, plus how many rows a write touched. */
+export async function query<Row extends object>(sql: string, values: Value[] = []) {
+  const result = await pool().query<Row>(sql, values);
+  return { rows: result.rows, changed: result.rowCount ?? 0 };
 }

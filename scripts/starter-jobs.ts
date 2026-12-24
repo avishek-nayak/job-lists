@@ -1,7 +1,6 @@
-// Fills the directory with starter entries so it is not empty on day one.
-// These are written from general knowledge, not first-hand accounts, and the pay is a rough
-// estimate. The site labels them that way. Safe to run twice: existing titles are skipped.
-import { db } from "../lib/db.ts";
+// Starter entries, so the directory is not empty on day one. Written from general knowledge, not
+// first-hand accounts, and the pay is a rough estimate. The site labels them that way.
+import type { PoolClient } from "pg";
 
 type Seed = [
   title: string, summary: string, description: string, collar: "white" | "blue", type: string,
@@ -108,26 +107,23 @@ const seeds: Seed[] = [
     ["Practise reading aloud and record yourself every day.", "Set up a quiet corner and a decent microphone.", "Record a one-minute demo for each style and language.", "Send demos to studios and agencies, and audition online."]],
 ];
 
-db()
-  .prepare("INSERT INTO users (email, name, password) VALUES ('starter@invalid', 'Starter list', ':') ON CONFLICT DO NOTHING")
-  .run();
-const owner = db().prepare("SELECT id FROM users WHERE email = 'starter@invalid'").get()!.id;
-
-const exists = db().prepare("SELECT 1 FROM jobs WHERE starter = 1 AND title = ?");
-const insert = db().prepare(
-  `INSERT INTO jobs (title, summary, description, collar, type, workplace, degree, certifications,
-     pay_min, pay_max, locations, steps, updated_at, user_id, starter, status)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'approved')`,
-);
-
-// The time offsets shuffle the order, so similar jobs do not sit together.
-let added = 0;
-const now = Date.now();
-seeds.forEach((seed, i) => {
-  if (exists.get(seed[0])) return;
-  const steps = seed[11];
-  const fields = seed.slice(0, 11) as (string | number)[];
-  insert.run(...fields, JSON.stringify(steps), now - ((i * 7) % seeds.length) * 1000, owner);
-  added++;
-});
-console.log(`Added ${added} starter entries.`);
+export async function addStarterJobs(client: PoolClient) {
+  // The password can never match, so nobody can log in as this user.
+  const { rows } = await client.query(
+    `INSERT INTO users (email, name, password) VALUES ('starter@invalid', 'Starter list', ':')
+     ON CONFLICT (email) DO UPDATE SET name = excluded.name RETURNING id`,
+  );
+  const now = Date.now();
+  for (const [i, seed] of seeds.entries()) {
+    const fields = [...seed.slice(0, 6), seed[6] === 1, ...seed.slice(7, 11), JSON.stringify(seed[11])];
+    // The time offsets shuffle the order, so similar jobs do not sit together.
+    const updatedAt = new Date(now - ((i * 7) % seeds.length) * 1000);
+    await client.query(
+      `INSERT INTO jobs (title, summary, description, collar, type, workplace, degree, certifications,
+         pay_min, pay_max, locations, steps, updated_at, user_id, starter, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, TRUE, 'approved')`,
+      [...fields, updatedAt, rows[0].id],
+    );
+  }
+  return seeds.length;
+}

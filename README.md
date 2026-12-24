@@ -3,15 +3,17 @@
 A directory of work in India that you don't know exists: what each job is, what it pays, where it is
 common, what you need, and how the person who added it got in.
 
-## Run it
+## Run it on your computer
 
-Needs Node 22.18 or newer. There is no database to install: data lives in `data/jobs.db`.
+Needs Node 22.18 or newer and a Postgres database (a free Neon one works).
+
+1. Copy `.env.example` to `.env.local` and fill it in.
+2. Run:
 
 ```bash
 npm install
-npm run seed                                    # optional: 24 starter entries
-npm run admin -- you@example.com your-password  # create the admin account
-npm run dev                                     # http://localhost:3000
+npm run setup  # creates the tables, starter entries and admin account
+npm run dev    # http://localhost:3000
 ```
 
 ## How it works
@@ -22,18 +24,19 @@ npm run dev                                     # http://localhost:3000
    to fix and submit again.
 4. Editing an approved entry takes it out of the directory until it is approved again.
 
-To make an existing account an admin, run `npm run admin -- their@email.com`.
-
 Starter entries are written from general knowledge and labelled that way on the site. Check their pay
 figures, or replace them, before you rely on them. An admin can take any of them down.
 
-## Put it online
+## Put it online with Vercel and Neon
 
-Run it on one server with a persistent disk (a VPS, Railway, Render or Fly.io with a volume). It will not
-keep data on hosts with a temporary file system, such as Vercel.
+1. Import this repository as a Vercel project.
+2. In the project's Storage tab, create a Neon database and connect it. This sets `DATABASE_URL`.
+3. In Settings, Environment Variables, add `ADMIN_EMAIL` and `ADMIN_PASSWORD` for Production, both as Secret.
+4. Deploy. Each deployment runs `npm run setup` first, which only adds what is missing.
 
-- Set `DATABASE_PATH` to a file on the persistent disk, and back that file up.
-- Run `npm run build`, then `npm start`, behind HTTPS. Login cookies need it.
+To change the admin password, change `ADMIN_PASSWORD` and redeploy. To add another admin, change both
+values and redeploy; the first admin stays one.
 
-Not built yet: password reset by email and email verification. An admin with server access can reset
-their own password by running `npm run admin` again.
+Preview deployments use the same database if you connect Neon to the Preview environment too.
+
+Not built yet: password reset by email and email verification.

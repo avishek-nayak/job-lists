@@ -10,10 +10,13 @@ export default async function Directory({ searchParams }: Props) {
   const filters: Values = {};
   for (const key of FILTER_KEYS) {
     const value = params[key];
-    if (typeof value === "string" && value) filters[key] = value.slice(0, 100);
+    if (typeof value === "string" && value) filters[key] = value.replaceAll("\0", "").slice(0, 100);
   }
   const page = Math.min(Math.max(1, Math.trunc(Number(params.page)) || 1), 10_000);
-  const { jobs, total, counts, offField } = searchJobs(filters, page);
+  const [{ jobs, total, counts, offField }, places] = await Promise.all([
+    searchJobs(filters, page),
+    approvedLocations(),
+  ]);
 
   const href = (change: Values & { page?: string }) => {
     const query = new URLSearchParams(
@@ -38,7 +41,7 @@ export default async function Directory({ searchParams }: Props) {
         <p>Real jobs across India, what they pay, and how people got them.</p>
       </section>
 
-      <Filters values={filters} places={approvedLocations()} />
+      <Filters values={filters} places={places} />
 
       <nav className="blocks" aria-label="Where the work happens">
         {blocks.map(([key, label, count]) => {

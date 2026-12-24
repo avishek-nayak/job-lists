@@ -7,7 +7,7 @@ export const metadata = { title: "My entries" };
 
 export default async function Dashboard({ searchParams }: { searchParams: Promise<{ sent?: string }> }) {
   const user = await requireUser();
-  const jobs = jobsByUser(user.id);
+  const jobs = await jobsByUser(user.id);
   const { sent } = await searchParams;
 
   return (

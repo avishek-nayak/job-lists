@@ -2,14 +2,16 @@
 
 import { redirect } from "next/navigation";
 import { currentUser, endSession, requireAdmin, startSession } from "./auth.ts";
-import { db } from "./db.ts";
-import { getJob } from "./jobs.ts";
+import { query } from "./db.ts";
+import { isId } from "./jobs.ts";
 import { COLLARS, TYPES, WORKPLACES } from "./options.ts";
 import { checkPassword, hashPassword, MIN_PASSWORD } from "./password.ts";
 
 export type FormState = { error?: string };
 
-const text = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
+// Postgres text cannot hold null characters.
+const clean = (value: unknown) => String(value ?? "").replaceAll("\0", "");
+const text = (form: FormData, key: string) => clean(form.get(key)).trim();
 
 /* ---------- accounts ---------- */
 
@@ -23,43 +25,47 @@ export async function signUp(_: FormState, form: FormData): Promise<FormState> {
   if (password.length < MIN_PASSWORD || password.length > 200)
     return { error: `Use a password of at least ${MIN_PASSWORD} characters.` };
 
-  const result = db()
-    .prepare("INSERT INTO users (email, name, password) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING")
-    .run(email, name, await hashPassword(password));
-  if (!result.changes) return { error: "That email already has an account. Log in instead." };
+  const { rows } = await query<{ id: number }>(
+    "INSERT INTO users (email, name, password) VALUES ($1, $2, $3) ON CONFLICT (email) DO NOTHING RETURNING id",
+    [email, name, await hashPassword(password)],
+  );
+  if (!rows.length) return { error: "That email already has an account. Log in instead." };
 
-  await startSession(Number(result.lastInsertRowid));
+  await startSession(rows[0].id);
   redirect("/dashboard");
 }
 
-// Slows password guessing. Held in memory: enough for the single server a SQLite app runs on.
-const WINDOW_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 10;
-const attempts = new Map<string, { count: number; until: number }>();
 
-function tooManyAttempts(email: string) {
-  const now = Date.now();
-  if (attempts.size > 5000) for (const [key, a] of attempts) if (a.until < now) attempts.delete(key);
-  const entry = attempts.get(email);
-  if (!entry || entry.until < now) {
-    attempts.set(email, { count: 1, until: now + WINDOW_MS });
-    return false;
-  }
-  return ++entry.count > MAX_ATTEMPTS;
+async function tooManyAttempts(email: string) {
+  const { rows } = await query<{ count: number }>(
+    `INSERT INTO login_attempts AS a (email, count, resets_at) VALUES ($1, 1, now() + interval '15 minutes')
+     ON CONFLICT (email) DO UPDATE SET
+       count = CASE WHEN a.resets_at < now() THEN 1 ELSE a.count + 1 END,
+       resets_at = CASE WHEN a.resets_at < now() THEN excluded.resets_at ELSE a.resets_at END
+     RETURNING count`,
+    [email],
+  );
+  return rows[0].count > MAX_ATTEMPTS;
 }
 
 export async function logIn(_: FormState, form: FormData): Promise<FormState> {
   const email = text(form, "email").toLowerCase().slice(0, 200);
   const password = String(form.get("password") ?? "").slice(0, 200);
-  if (tooManyAttempts(email)) return { error: "Too many attempts. Wait 15 minutes, then try again." };
+  if (await tooManyAttempts(email)) return { error: "Too many attempts. Wait 15 minutes, then try again." };
 
-  const user = db().prepare("SELECT id, password, is_admin FROM users WHERE email = ?").get(email);
+  const { rows } = await query<{ id: number; password: string; is_admin: boolean }>(
+    "SELECT id, password, is_admin FROM users WHERE email = $1",
+    [email],
+  );
+  const user = rows[0];
   // Hash even when there is no such user, so response time does not reveal who has an account.
-  const ok = await checkPassword(password, user ? String(user.password) : "none:");
+  const ok = await checkPassword(password, user ? user.password : "none:");
   if (!user || !ok) return { error: "Email or password is wrong." };
 
-  attempts.delete(email);
-  await startSession(Number(user.id));
+  // Also drops old counters, so the table stays small.
+  await query("DELETE FROM login_attempts WHERE email = $1 OR resets_at < now()", [email]);
+  await startSession(user.id);
   redirect(user.is_admin ? "/admin" : "/dashboard");
 }
 
@@ -82,7 +88,7 @@ function readJob(form: FormData) {
   const certifications = needsCert === "yes" ? text(form, "certifications") : "";
   const payMin = Number(text(form, "pay_min"));
   const payMax = Number(text(form, "pay_max"));
-  const steps = form.getAll("step").map((s) => String(s).trim()).filter(Boolean);
+  const steps = form.getAll("step").map((s) => clean(s).trim()).filter(Boolean);
 
   // Tidy capitals so "surat" and "Surat" become one filter option.
   const places = new Map<string, string>();
@@ -114,10 +120,10 @@ function readJob(form: FormData) {
 
   return {
     values: [
-      title, summary, description, collar, type, workplace, degree === "yes" ? 1 : 0, certifications,
+      title, summary, description, collar, type, workplace, degree === "yes", certifications,
       payMin, payMax, locations.join(", "), JSON.stringify(steps),
     ],
-  } as const;
+  };
 }
 
 export async function saveJob(_: FormState, form: FormData): Promise<FormState> {
@@ -129,24 +135,23 @@ export async function saveJob(_: FormState, form: FormData): Promise<FormState> 
 
   const id = text(form, "id");
   if (id) {
-    const job = getJob(id);
-    if (!job || job.user_id !== user.id) return { error: "This entry is not yours to edit." };
-    db()
-      .prepare(
-        `UPDATE jobs SET title = ?, summary = ?, description = ?, collar = ?, type = ?, workplace = ?, degree = ?,
-           certifications = ?, pay_min = ?, pay_max = ?, locations = ?, steps = ?,
-           status = 'pending', version = version + 1, updated_at = ?
-         WHERE id = ? AND user_id = ?`,
-      )
-      .run(...parsed.values, Date.now(), job.id, user.id);
+    const { changed } = isId(id)
+      ? await query(
+          `UPDATE jobs SET title = $1, summary = $2, description = $3, collar = $4, type = $5, workplace = $6,
+             degree = $7, certifications = $8, pay_min = $9, pay_max = $10, locations = $11, steps = $12,
+             status = 'pending', version = version + 1, updated_at = now()
+           WHERE id = $13 AND user_id = $14`,
+          [...parsed.values, id, user.id],
+        )
+      : { changed: 0 };
+    if (!changed) return { error: "This entry is not yours to edit." };
   } else {
-    db()
-      .prepare(
-        `INSERT INTO jobs (title, summary, description, collar, type, workplace, degree, certifications,
-           pay_min, pay_max, locations, steps, updated_at, user_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(...parsed.values, Date.now(), user.id);
+    await query(
+      `INSERT INTO jobs (title, summary, description, collar, type, workplace, degree, certifications,
+         pay_min, pay_max, locations, steps, user_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      [...parsed.values, user.id],
+    );
   }
   redirect("/dashboard?sent=1");
 }
@@ -160,15 +165,14 @@ export async function reviewJob(_: FormState, form: FormData): Promise<FormState
   if (decision === "reject" && !comment) return { error: "Write a comment saying what to fix before you reject." };
   if (comment.length > 2000) return { error: "Keep the comment under 2,000 characters." };
 
-  const result = db()
-    .prepare("UPDATE jobs SET status = ?, admin_comment = ?, updated_at = ? WHERE id = ? AND version = ?")
-    .run(
-      decision === "approve" ? "approved" : "rejected",
-      decision === "reject" ? comment : "",
-      Date.now(),
-      Number(text(form, "id")),
-      Number(text(form, "version")),
-    );
-  if (!result.changes) return { error: "The contributor changed this entry after you opened it. Reload and read it again." };
+  const id = text(form, "id");
+  const version = text(form, "version");
+  if (!isId(id) || !isId(version)) return { error: "This entry could not be found." };
+
+  const { changed } = await query(
+    "UPDATE jobs SET status = $1, admin_comment = $2, updated_at = now() WHERE id = $3 AND version = $4",
+    [decision === "approve" ? "approved" : "rejected", decision === "reject" ? comment : "", id, version],
+  );
+  if (!changed) return { error: "The contributor changed this entry after you opened it. Reload and read it again." };
   redirect("/admin");
 }

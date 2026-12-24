@@ -10,18 +10,21 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "admin": "node scripts/admin.ts",
-    "seed": "node scripts/seed.ts"
+    "setup": "node --env-file-if-exists=.env.local scripts/setup.ts",
+    "vercel-build": "npm run setup && next build"
   },
   "dependencies": {
     "@fontsource-variable/anek-latin": "^5.3.1",
+    "@vercel/functions": "^4.0.8",
     "next": "^16.5.3",
+    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "server-only": "^0.0.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "typescript": "^7.1.2"
